@@ -88,6 +88,8 @@ final class MainViewModel {
     var isCreating = false
     var progress: CreationProgress?
     var lastCreatedDiskBSDName: String?
+    var didEjectCompletedDisk = false
+    var isEjectingCompletedDisk = false
     var lastError: String?
     var statusMessage: String?
     var showEraseConfirmation = false
@@ -254,6 +256,8 @@ final class MainViewModel {
         progress = nil
         lastError = nil
         statusMessage = nil
+        didEjectCompletedDisk = false
+        isEjectingCompletedDisk = false
         currentStep = .reviewAndStart
     }
 
@@ -263,6 +267,8 @@ final class MainViewModel {
         lastError = nil
         statusMessage = nil
         lastCreatedDiskBSDName = nil
+        didEjectCompletedDisk = false
+        isEjectingCompletedDisk = false
         currentStep = .selectISO
     }
 
@@ -383,6 +389,8 @@ final class MainViewModel {
         lastError = nil
         statusMessage = nil
         lastCreatedDiskBSDName = nil
+        didEjectCompletedDisk = false
+        isEjectingCompletedDisk = false
         progress = CreationProgress(
             stage: .preparing,
             overallFraction: 0.0,
@@ -430,11 +438,17 @@ final class MainViewModel {
     }
 
     func ejectCompletedDisk() {
-        guard let bsdName = lastCreatedDiskBSDName ?? selectedDisk?.bsdName else { return }
+        guard !didEjectCompletedDisk,
+              !isEjectingCompletedDisk,
+              let bsdName = lastCreatedDiskBSDName ?? selectedDisk?.bsdName else { return }
+
+        isEjectingCompletedDisk = true
         Task { [weak self] in
             guard let self else { return }
+            defer { self.isEjectingCompletedDisk = false }
             do {
                 try await DiskManager.ejectDisk(bsdName: bsdName)
+                self.didEjectCompletedDisk = true
                 self.statusMessage = "\(bsdName) 드라이브가 안전하게 추출되었습니다. 이제 USB를 분리해도 됩니다."
                 await self.refreshDisks()
             } catch {
@@ -464,6 +478,8 @@ final class MainViewModel {
         lastError = nil
         statusMessage = nil
         lastCreatedDiskBSDName = nil
+        didEjectCompletedDisk = false
+        isEjectingCompletedDisk = false
     }
 
     // MARK: - USB Partition & Format Management

@@ -300,11 +300,17 @@ struct ContentView: View {
                     Button {
                         viewModel.ejectCompletedDisk()
                     } label: {
-                        Label("USB 안전 추출", systemImage: "eject.fill")
+                        if viewModel.didEjectCompletedDisk {
+                            Label("USB 추출 완료", systemImage: "checkmark.circle.fill")
+                        } else {
+                            Label("USB 안전 추출", systemImage: "eject.fill")
+                        }
                     }
                     .font(AppFont.bodyStrong)
                     .buttonStyle(.borderedProminent)
+                    .tint(viewModel.didEjectCompletedDisk ? Color(red: 0.62, green: 0.65, blue: 0.70) : .accentColor)
                     .controlSize(.large)
+                    .disabled(viewModel.didEjectCompletedDisk || viewModel.isEjectingCompletedDisk)
                 }
             } else {
                 HStack {

@@ -659,8 +659,9 @@ struct Step5ProgressScreen: View {
                 Text(viewModel.lastError ?? viewModel.statusMessage ?? progress.detailMessage)
                     .font(AppFont.subtext)
                     .foregroundStyle(hasError ? .red : AppTheme.secondaryText)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack {
                     if progress.totalBytes > 0 {
