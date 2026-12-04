@@ -6,69 +6,78 @@ DIST_DIR="$ROOT_DIR/dist"
 INFO_PLIST="$ROOT_DIR/Resources/Info.plist"
 
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")"
-ARCH="$(uname -m)"
+MODE="${1:-$(uname -m)}"
 
-"$ROOT_DIR/scripts/bundle_app.sh"
+package_arch() {
+    local TARGET_ARCH="$1"
+    local ARCH_LABEL
+    case "$TARGET_ARCH" in
+        arm64) ARCH_LABEL="Apple Silicon" ;;
+        x86_64) ARCH_LABEL="Intel Mac" ;;
+        *)
+            echo "Unsupported arch: $TARGET_ARCH (expected arm64, x86_64, or all)" >&2
+            exit 1
+            ;;
+    esac
 
-APP_BUNDLE="$DIST_DIR/담다.app"
-ZIP_NAME="damda-${VERSION}-${ARCH}.zip"
-DMG_NAME="damda-${VERSION}-${ARCH}.dmg"
-ZIP_PATH="$DIST_DIR/$ZIP_NAME"
-DMG_PATH="$DIST_DIR/$DMG_NAME"
-VOL_NAME="담다 ${VERSION}"
+    "$ROOT_DIR/scripts/bundle_app.sh" --arch "$TARGET_ARCH"
 
-echo "==> Packaging $ZIP_NAME..."
-rm -f "$ZIP_PATH" "$DMG_PATH" "$DIST_DIR/SHA256SUMS.txt"
-ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+    local APP_BUNDLE="$DIST_DIR/담다.app"
+    local ZIP_NAME="damda-${VERSION}-${TARGET_ARCH}.zip"
+    local DMG_NAME="damda-${VERSION}-${TARGET_ARCH}.dmg"
+    local ZIP_PATH="$DIST_DIR/$ZIP_NAME"
+    local DMG_PATH="$DIST_DIR/$DMG_NAME"
+    local VOL_NAME="담다 ${VERSION}"
 
-echo "==> Generating Retina DMG background artwork..."
-WORK_DIR="$(mktemp -d)"
-MOUNT_DIR=""
-ATTACHED_DEV=""
+    echo "==> Packaging $ZIP_NAME..."
+    rm -f "$ZIP_PATH" "$DMG_PATH"
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
-cleanup() {
-    if [[ -n "$ATTACHED_DEV" ]]; then
-        hdiutil detach "$ATTACHED_DEV" -quiet || hdiutil detach "$ATTACHED_DEV" -force -quiet || true
-    fi
-    rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT
+    echo "==> Generating Retina DMG background artwork ($ARCH_LABEL)..."
+    local WORK_DIR
+    WORK_DIR="$(mktemp -d)"
+    local MOUNT_DIR=""
+    local ATTACHED_DEV=""
 
-BG_1X="$WORK_DIR/bg_1x.png"
-BG_2X="$WORK_DIR/bg_2x.png"
-BG_TIFF="$WORK_DIR/background.tiff"
+    cleanup_arch() {
+        if [[ -n "$ATTACHED_DEV" ]]; then
+            hdiutil detach "$ATTACHED_DEV" -quiet || hdiutil detach "$ATTACHED_DEV" -force -quiet || true
+        fi
+        rm -rf "$WORK_DIR"
+    }
+    trap cleanup_arch RETURN
 
-swift "$ROOT_DIR/scripts/generate_dmg_bg.swift" "$VERSION" "$BG_1X" "$BG_2X"
-tiffutil -cathidpicheck "$BG_1X" "$BG_2X" -out "$BG_TIFF"
+    local BG_1X="$WORK_DIR/bg_1x.png"
+    local BG_2X="$WORK_DIR/bg_2x.png"
+    local BG_TIFF="$WORK_DIR/background.tiff"
 
-# Save preview copy for optional inspection in dist/.dmg-bg-preview.png (not part of release sums)
-cp "$BG_2X" "$WORK_DIR/preview_2x.png"
+    swift "$ROOT_DIR/scripts/generate_dmg_bg.swift" "$VERSION" "$BG_1X" "$BG_2X" "$ARCH_LABEL"
+    tiffutil -cathidpicheck "$BG_1X" "$BG_2X" -out "$BG_TIFF"
 
-STAGE_DIR="$WORK_DIR/stage"
-mkdir -p "$STAGE_DIR/.background"
-cp -R "$APP_BUNDLE" "$STAGE_DIR/담다.app"
-ln -s /Applications "$STAGE_DIR/Applications"
-cp "$BG_TIFF" "$STAGE_DIR/.background/background.tiff"
-cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$STAGE_DIR/.VolumeIcon.icns"
+    local STAGE_DIR="$WORK_DIR/stage"
+    mkdir -p "$STAGE_DIR/.background"
+    cp -R "$APP_BUNDLE" "$STAGE_DIR/담다.app"
+    ln -s /Applications "$STAGE_DIR/Applications"
+    cp "$BG_TIFF" "$STAGE_DIR/.background/background.tiff"
 
-RW_DMG="$WORK_DIR/damda_rw.dmg"
+    local RW_DMG="$WORK_DIR/damda_rw.dmg"
 
-echo "==> Creating writable staging DMG..."
-hdiutil create \
-    -volname "$VOL_NAME" \
-    -srcfolder "$STAGE_DIR" \
-    -fs HFS+ \
-    -fsargs "-c c=64,a=16,e=16" \
-    -format UDRW \
-    -size 48m \
-    "$RW_DMG"
+    echo "==> Creating writable staging DMG ($TARGET_ARCH)..."
+    hdiutil create \
+        -volname "$VOL_NAME" \
+        -srcfolder "$STAGE_DIR" \
+        -fs HFS+ \
+        -fsargs "-c c=64,a=16,e=16" \
+        -format UDRW \
+        -size 48m \
+        "$RW_DMG"
 
-echo "==> Mounting writable DMG and applying Finder window layout..."
-ATTACH_PLIST="$WORK_DIR/attach.plist"
-hdiutil attach -readwrite -noverify -noautoopen -plist "$RW_DMG" > "$ATTACH_PLIST"
+    echo "==> Mounting writable DMG and applying Finder window layout..."
+    local ATTACH_PLIST="$WORK_DIR/attach.plist"
+    hdiutil attach -readwrite -noverify -noautoopen -plist "$RW_DMG" > "$ATTACH_PLIST"
 
-read -r ATTACHED_DEV MOUNT_DIR < <(
-    python3 - "$ATTACH_PLIST" <<'PY'
+    read -r ATTACHED_DEV MOUNT_DIR < <(
+        python3 - "$ATTACH_PLIST" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:
     data = plistlib.load(f)
@@ -79,19 +88,21 @@ for ent in data.get("system-entities", []):
         print(dev, mp)
         break
 PY
-)
+    )
 
-if [[ -z "$MOUNT_DIR" || ! -d "$MOUNT_DIR" ]]; then
-    echo "Error: Failed to locate mounted DMG path." >&2
-    exit 1
-fi
+    if [[ -z "$MOUNT_DIR" || ! -d "$MOUNT_DIR" ]]; then
+        echo "Error: Failed to locate mounted DMG path." >&2
+        exit 1
+    fi
 
-cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
-SetFile -a C "$MOUNT_DIR"
-VOL_DISK_NAME="$(basename "$MOUNT_DIR")"
-APP_ITEM_NAME="$(ls "$MOUNT_DIR" | grep '\.app$' | head -n 1)"
+    cp "$APP_BUNDLE/Contents/Resources/AppIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
+    SetFile -a C "$MOUNT_DIR"
+    local VOL_DISK_NAME
+    VOL_DISK_NAME="$(basename "$MOUNT_DIR")"
+    local APP_ITEM_NAME
+    APP_ITEM_NAME="$(ls "$MOUNT_DIR" | grep '\.app$' | head -n 1)"
 
-osascript <<APPLESCRIPT
+    osascript <<APPLESCRIPT
 tell application "Finder"
     tell disk "$VOL_DISK_NAME"
         open
@@ -117,27 +128,48 @@ tell application "Finder"
 end tell
 APPLESCRIPT
 
-SetFile -a V "$MOUNT_DIR/.background"
-chflags hidden "$MOUNT_DIR/.background"
+    SetFile -a V "$MOUNT_DIR/.background"
+    chflags hidden "$MOUNT_DIR/.background"
 
-if [[ ! -f "$MOUNT_DIR/.DS_Store" ]]; then
-    echo "Error: Finder did not generate .DS_Store inside DMG." >&2
-    exit 1
-fi
+    if [[ ! -f "$MOUNT_DIR/.DS_Store" ]]; then
+        echo "Error: Finder did not generate .DS_Store inside DMG." >&2
+        exit 1
+    fi
 
-sync
-hdiutil detach "$ATTACHED_DEV"
-ATTACHED_DEV=""
+    sync
+    hdiutil detach "$ATTACHED_DEV"
+    ATTACHED_DEV=""
 
-echo "==> Compressing final DMG ($DMG_NAME)..."
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
+    echo "==> Compressing final DMG ($DMG_NAME)..."
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
+
+    cleanup_arch
+    trap - RETURN
+}
+
+case "$MODE" in
+    all)
+        package_arch x86_64
+        package_arch arm64
+        ;;
+    arm64|x86_64)
+        package_arch "$MODE"
+        ;;
+    *)
+        echo "Usage: $0 [arm64|x86_64|all]" >&2
+        exit 1
+        ;;
+esac
 
 echo "==> Generating SHA256SUMS.txt..."
 (
     cd "$DIST_DIR"
-    shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt
+    rm -f SHA256SUMS.txt
+    shopt -s nullglob
+    FILES=(damda-"${VERSION}"-*.dmg damda-"${VERSION}"-*.zip)
+    shasum -a 256 "${FILES[@]}" > SHA256SUMS.txt
 )
 
 echo "==> Release artifacts ready in $DIST_DIR:"
-ls -lh "$DIST_DIR/$DMG_NAME" "$DIST_DIR/$ZIP_NAME" "$DIST_DIR/SHA256SUMS.txt"
+ls -lh "$DIST_DIR"/damda-"${VERSION}"-*.dmg "$DIST_DIR"/damda-"${VERSION}"-*.zip "$DIST_DIR/SHA256SUMS.txt"
 cat "$DIST_DIR/SHA256SUMS.txt"

@@ -12,10 +12,29 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 HELPERS_DIR="$CONTENTS_DIR/Helpers"
 HELPERS_LIB_DIR="$HELPERS_DIR/lib"
 
-echo "==> Building WinUSBMaker (release)..."
+TARGET_ARCH="$(uname -m)"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch)
+            TARGET_ARCH="${2:?Missing value for --arch}"
+            shift 2
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ "$TARGET_ARCH" != "arm64" && "$TARGET_ARCH" != "x86_64" ]]; then
+    echo "Unsupported architecture: $TARGET_ARCH (expected arm64 or x86_64)" >&2
+    exit 1
+fi
+
+echo "==> Building WinUSBMaker (release, arch: $TARGET_ARCH)..."
 cd "$ROOT_DIR"
-swift build -c release
-BIN_PATH="$(swift build -c release --show-bin-path)"
+swift build -c release --arch "$TARGET_ARCH"
+BIN_PATH="$(swift build -c release --arch "$TARGET_ARCH" --show-bin-path)"
 EXECUTABLE="$BIN_PATH/WinUSBMaker"
 
 if [[ ! -x "$EXECUTABLE" ]]; then
@@ -142,16 +161,21 @@ SWIFT
 
 iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 
-echo "==> Bundling wimlib-imagex and non-system dylibs..."
-WIMLIB_SRC="$(command -v wimlib-imagex || true)"
-if [[ -z "$WIMLIB_SRC" && -x "/opt/homebrew/bin/wimlib-imagex" ]]; then
-    WIMLIB_SRC="/opt/homebrew/bin/wimlib-imagex"
-elif [[ -z "$WIMLIB_SRC" && -x "/usr/local/bin/wimlib-imagex" ]]; then
-    WIMLIB_SRC="/usr/local/bin/wimlib-imagex"
+echo "==> Bundling wimlib-imagex and non-system dylibs ($TARGET_ARCH)..."
+if [[ "$TARGET_ARCH" == "x86_64" ]]; then
+    "$ROOT_DIR/scripts/build_wimlib_x86_64.sh"
+    WIMLIB_SRC="$ROOT_DIR/.build/wimlib-x86_64/bin/wimlib-imagex"
+else
+    WIMLIB_SRC="$(command -v wimlib-imagex || true)"
+    if [[ -z "$WIMLIB_SRC" && -x "/opt/homebrew/bin/wimlib-imagex" ]]; then
+        WIMLIB_SRC="/opt/homebrew/bin/wimlib-imagex"
+    elif [[ -z "$WIMLIB_SRC" && -x "/usr/local/bin/wimlib-imagex" ]]; then
+        WIMLIB_SRC="/usr/local/bin/wimlib-imagex"
+    fi
 fi
 
-if [[ -z "$WIMLIB_SRC" ]]; then
-    echo "Error: wimlib-imagex not found. Install via 'brew install wimlib'." >&2
+if [[ -z "${WIMLIB_SRC:-}" || ! -x "$WIMLIB_SRC" ]]; then
+    echo "Error: wimlib-imagex not found for $TARGET_ARCH." >&2
     exit 1
 fi
 
@@ -249,7 +273,14 @@ done
 codesign --force --sign - "$WIMLIB_DEST"
 codesign --force --deep --sign - "$APP_BUNDLE"
 
-echo "==> Verifying bundled app..."
+echo "==> Verifying bundled app ($TARGET_ARCH)..."
 codesign --verify --deep --strict "$APP_BUNDLE"
+[[ "$(lipo -archs "$MACOS_DIR/WinUSBMaker")" == "$TARGET_ARCH" ]]
+[[ "$(lipo -archs "$WIMLIB_DEST")" == "$TARGET_ARCH" ]]
+if otool -L "$WIMLIB_DEST" | grep -qE '(/opt/homebrew|/usr/local|\.build/)'; then
+    echo "Error: Unrelocated dylib reference in $WIMLIB_DEST" >&2
+    otool -L "$WIMLIB_DEST" >&2
+    exit 1
+fi
 "$WIMLIB_DEST" --version
-echo "==> Done: $APP_BUNDLE"
+echo "==> Done ($TARGET_ARCH): $APP_BUNDLE"

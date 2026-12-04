@@ -3,13 +3,14 @@ import AppKit
 import Foundation
 
 guard CommandLine.arguments.count >= 4 else {
-    fputs("Usage: generate_dmg_bg.swift <version> <out_1x_png> <out_2x_png>\n", stderr)
+    fputs("Usage: generate_dmg_bg.swift <version> <out_1x_png> <out_2x_png> [arch_label]\n", stderr)
     exit(1)
 }
 
 let version = CommandLine.arguments[1]
 let out1xPath = CommandLine.arguments[2]
 let out2xPath = CommandLine.arguments[3]
+let archLabel = CommandLine.arguments.count >= 5 ? CommandLine.arguments[4] : "Apple Silicon"
 
 let canvasW: CGFloat = 660
 let canvasH: CGFloat = 440
@@ -203,7 +204,7 @@ func renderDMGBackground(scale: Int, outputPath: String) throws {
     let footerParagraph = NSMutableParagraphStyle()
     footerParagraph.alignment = .center
     let footerStr = NSAttributedString(
-        string: "Windows 10/11 UEFI 설치 USB 제작 · macOS 14.0+ (Apple Silicon)",
+        string: "Windows 10/11 UEFI 설치 USB 제작 · macOS 14.0+ (\(archLabel))",
         attributes: [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor(calibratedRed: 0.44, green: 0.47, blue: 0.53, alpha: 1.0),

@@ -21,9 +21,9 @@ macOS에서 Windows 10/11 공식 ISO 파일로 **UEFI 부팅 가능한 Windows �
 
 ## 요구 사항
 
-- macOS 14.0 (Sonoma) 이상 (Apple Silicon `arm64`)
+- macOS 14.0 (Sonoma) 이상 (Apple Silicon `arm64` / Intel Mac `x86_64`)
 - Xcode / Swift 6.0 이상 (소스 빌드 시)
-- `wimlib` (`brew install wimlib`, 번들/릴리즈 패키징 시 앱 내부 `Contents/Helpers/`에 자동 포함)
+- `wimlib` (`brew install wimlib`, 번들/릴리즈 패키징 시 앱 내부 `Contents/Helpers/`에 자동 포함; Intel 크로스 빌드는 `wimlib` 소스 자동 크로스 컴파일)
 
 ## 개발 및 릴리즈 빌드
 
@@ -37,8 +37,11 @@ swift run WinUSBMaker
 # 독립 실행형 .app 번들 생성 (dist/담다.app)
 ./scripts/bundle_app.sh
 
-# 릴리즈 DMG / ZIP / SHA256SUMS 생성
-./scripts/package_release.sh
+# Intel Mac (x86_64) 전용 .app 번들 생성
+./scripts/bundle_app.sh --arch x86_64
+
+# 릴리즈 DMG / ZIP / SHA256SUMS 생성 (Apple Silicon + Intel Mac 모두)
+./scripts/package_release.sh all
 ```
 
 > **GitHub Release 다운로드 후 첫 실행 안내:**
