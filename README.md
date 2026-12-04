@@ -40,7 +40,7 @@ swift run WinUSBMaker
 # Intel Mac (x86_64) 전용 .app 번들 생성
 ./scripts/bundle_app.sh --arch x86_64
 
-# 릴리즈 DMG / ZIP / SHA256SUMS 생성 (Apple Silicon + Intel Mac 모두)
+# 릴리즈 DMG / SHA256SUMS 생성 (Apple Silicon + Intel Mac 모두)
 ./scripts/package_release.sh all
 ```
 
@@ -56,4 +56,4 @@ swift run WinUSBMaker
 - `Sources/WinUSBCore/`: ISO 검사, 디스크 검증/포맷/파티션 관리, 파일 스트리밍 복사, WIM 분할, `autounattend.xml` 생성, `DiskArbitration` 감시, 실행 엔진
 - `Sources/WinUSBMakerApp/`: SwiftUI 기반 5단계 위저드 UI, 우측 상단 모달 시트(`파티션 · 포맷`, `고급 설정`), 타이틀바 후원 모달 및 `MainViewModel`
 - `Tests/WinUSBCoreTests/`: 단위 테스트 및 임시 디렉터리 기반 `wimlib` 통합 테스트
-- `scripts/bundle_app.sh` / `scripts/package_release.sh`: Release 빌드, `AppIcon.icns` 생성, `wimlib-imagex` 및 의존 dylib 번들링, `.dmg`/`.zip`/`SHA256SUMS.txt` 패키징
+- `scripts/bundle_app.sh` / `scripts/package_release.sh`: Release 빌드, `AppIcon.icns` 생성, `wimlib-imagex` 및 의존 dylib 번들링, `.dmg` / `SHA256SUMS.txt` 패키징

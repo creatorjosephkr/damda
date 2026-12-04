@@ -23,15 +23,11 @@ package_arch() {
     "$ROOT_DIR/scripts/bundle_app.sh" --arch "$TARGET_ARCH"
 
     local APP_BUNDLE="$DIST_DIR/담다.app"
-    local ZIP_NAME="damda-${VERSION}-${TARGET_ARCH}.zip"
     local DMG_NAME="damda-${VERSION}-${TARGET_ARCH}.dmg"
-    local ZIP_PATH="$DIST_DIR/$ZIP_NAME"
     local DMG_PATH="$DIST_DIR/$DMG_NAME"
     local VOL_NAME="담다 ${VERSION}"
 
-    echo "==> Packaging $ZIP_NAME..."
-    rm -f "$ZIP_PATH" "$DMG_PATH"
-    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+    rm -f "$DMG_PATH"
 
     echo "==> Generating Retina DMG background artwork ($ARCH_LABEL)..."
     local WORK_DIR
@@ -166,10 +162,10 @@ echo "==> Generating SHA256SUMS.txt..."
     cd "$DIST_DIR"
     rm -f SHA256SUMS.txt
     shopt -s nullglob
-    FILES=(damda-"${VERSION}"-*.dmg damda-"${VERSION}"-*.zip)
+    FILES=(damda-"${VERSION}"-*.dmg)
     shasum -a 256 "${FILES[@]}" > SHA256SUMS.txt
 )
 
 echo "==> Release artifacts ready in $DIST_DIR:"
-ls -lh "$DIST_DIR"/damda-"${VERSION}"-*.dmg "$DIST_DIR"/damda-"${VERSION}"-*.zip "$DIST_DIR/SHA256SUMS.txt"
+ls -lh "$DIST_DIR"/damda-"${VERSION}"-*.dmg "$DIST_DIR/SHA256SUMS.txt"
 cat "$DIST_DIR/SHA256SUMS.txt"
