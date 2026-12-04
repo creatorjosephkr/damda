@@ -1,0 +1,56 @@
+# 담다 (damda) v1.0.0
+
+macOS에서 Windows 10/11 공식 ISO 파일로 **UEFI 부팅 가능한 Windows 설치 USB 드라이브**를 만들고, USB 메모리의 **파티션 관리·삭제·포맷·분할**까지 한 번에 수행할 수 있는 네이티브 Swift/SwiftUI 유틸리티입니다.
+
+## 주요 기능
+
+1. **5단계 Step-by-Step Windows 설치 USB 제작**
+   - **Step 1 — ISO 파일 불러오기**: 드래그 앤 드롭 또는 파일 선택으로 ISO를 마운트하고 UEFI 부트로더(`x64` / `ARM64`), `sources/install.wim` 또는 `install.esd`, 에디션 정보, 전체 용량을 자동 분석합니다. Microsoft 공식 Windows 11 다운로드 페이지 바로가기(`ISO 파일 다운로드하기`)도 함께 제공합니다.
+   - **Step 2 — USB 디스크 선택하기**: `DiskArbitration`과 `diskutil`을 통해 물리적 이동식 외장 드라이브만 안전하게 표시하며, 내장 디스크·디스크 이미지·시스템/앱/작업 경로가 마운트된 디스크를 원천 차단합니다.
+   - **Step 3 — Windows 11 우회설치 설정**: TPM 2.0·보안 부팅·4GB RAM 요구사항 우회, Microsoft 계정 로그인 우회(로컬 계정 허용), 초기 개인정보 질문 스킵을 선택하면 USB 루트에 `autounattend.xml`을 자동 생성합니다(원본 WIM 무변조).
+   - **Step 4 — USB 디스크 이름 입력 및 시작**: FAT32 볼륨 이름 설정 및 최종 요약을 확인한 뒤 시작합니다. (`고급 설정`에서 GPT/MBR 및 WIM 분할 크기 조정 가능)
+   - **Step 5 — 부팅 디스크 생성 과정**: 4GB 초과 `install.wim`을 내장 `wimlib-imagex`로 자동 분할(`install.swm`)하며 단계별 체크리스트, 전송 속도(MB/s), 남은 시간, 잠자기 방지(`IOPMAssertion`), 완료 후 안전 추출을 제공합니다.
+
+2. **USB 파티션 · 포맷 관리 (우측 상단 `파티션 · 포맷` 버튼)**
+   - **현재 파티션 구성**: 파티션 비율 시각화 막대, 마운트/해제, 개별 파티션 포맷, 개별 파티션 삭제(여유 공간 전환)를 지원합니다.
+   - **USB 전체 포맷**: `ExFAT`, `FAT32`, `APFS`, `Mac OS 확장(JHFS+)` 및 `GPT`/`MBR` 선택 초기화를 지원합니다.
+   - **다중 파티션 분할**: 최대 4개 파티션으로 비율과 파일시스템을 지정해 재분할할 수 있습니다.
+
+3. **개발자 후원하기**
+   - 상단 타이틀바 오른쪽 끝 스폰 아이콘에서 카카오뱅크 QR 및 PayPal 후원 안내를 확인할 수 있습니다.
+
+## 요구 사항
+
+- macOS 14.0 (Sonoma) 이상 (Apple Silicon `arm64`)
+- Xcode / Swift 6.0 이상 (소스 빌드 시)
+- `wimlib` (`brew install wimlib`, 번들/릴리즈 패키징 시 앱 내부 `Contents/Helpers/`에 자동 포함)
+
+## 개발 및 릴리즈 빌드
+
+```bash
+# 테스트 실행
+swift test
+
+# 앱 실행
+swift run WinUSBMaker
+
+# 독립 실행형 .app 번들 생성 (dist/담다.app)
+./scripts/bundle_app.sh
+
+# 릴리즈 DMG / ZIP / SHA256SUMS 생성
+./scripts/package_release.sh
+```
+
+> **GitHub Release 다운로드 후 첫 실행 안내:**
+> Apple Developer ID 공증이 없는 Ad-hoc 서명 앱이므로 Gatekeeper 경고가 표시될 수 있습니다. `응용 프로그램` 폴더로 복사한 뒤 아래 명령어를 한 번 실행하면 정상적으로 열립니다.
+>
+> ```bash
+> xattr -cr "/Applications/담다.app"
+> ```
+
+## 프로젝트 구조
+
+- `Sources/WinUSBCore/`: ISO 검사, 디스크 검증/포맷/파티션 관리, 파일 스트리밍 복사, WIM 분할, `autounattend.xml` 생성, `DiskArbitration` 감시, 실행 엔진
+- `Sources/WinUSBMakerApp/`: SwiftUI 기반 5단계 위저드 UI, 우측 상단 모달 시트(`파티션 · 포맷`, `고급 설정`), 타이틀바 후원 모달 및 `MainViewModel`
+- `Tests/WinUSBCoreTests/`: 단위 테스트 및 임시 디렉터리 기반 `wimlib` 통합 테스트
+- `scripts/bundle_app.sh` / `scripts/package_release.sh`: Release 빌드, `AppIcon.icns` 생성, `wimlib-imagex` 및 의존 dylib 번들링, `.dmg`/`.zip`/`SHA256SUMS.txt` 패키징
