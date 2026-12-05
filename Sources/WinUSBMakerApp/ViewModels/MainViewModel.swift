@@ -60,6 +60,7 @@ final class MainViewModel {
     var showDiskManageSheet = false
     var showAdvancedSettingsSheet = false
     var showSponsorSheet = false
+    var showPrivacyPolicySheet = false
 
     // ISO state
     var selectedISO: WindowsISOInfo?

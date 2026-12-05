@@ -80,8 +80,21 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showSponsorSheet) {
             SponsorSheetView()
         }
+        .sheet(isPresented: $viewModel.showPrivacyPolicySheet) {
+            PrivacyPolicySheetView()
+        }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    viewModel.showPrivacyPolicySheet = true
+                } label: {
+                    Text("개인정보처리방침")
+                        .font(AppFont.captionMedium)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .padding(.horizontal, 4)
+                }
+                .help("개인정보처리방침 안내")
+
                 Button {
                     viewModel.showSponsorSheet = true
                 } label: {
