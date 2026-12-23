@@ -265,13 +265,20 @@ for base in sorted(copied.keys()):
             ])
 PY
 
-echo "==> Ad-hoc code signing bundled helpers and app..."
+SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    echo "==> Code signing bundled helpers and app with Developer ID ($SIGN_IDENTITY)..."
+    SIGN_ARGS=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
+else
+    echo "==> Ad-hoc code signing bundled helpers and app..."
+fi
 xattr -cr "$APP_BUNDLE"
 for dylib in "$HELPERS_LIB_DIR"/*.dylib; do
-    [[ -e "$dylib" ]] && codesign --force --sign - "$dylib"
+    [[ -e "$dylib" ]] && codesign "${SIGN_ARGS[@]}" "$dylib"
 done
-codesign --force --sign - "$WIMLIB_DEST"
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign "${SIGN_ARGS[@]}" "$WIMLIB_DEST"
+codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE"
 
 echo "==> Verifying bundled app ($TARGET_ARCH)..."
 codesign --verify --deep --strict "$APP_BUNDLE"

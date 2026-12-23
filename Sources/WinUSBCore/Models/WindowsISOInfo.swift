@@ -77,4 +77,19 @@ public struct WindowsISOInfo: Equatable, Sendable {
     public var formattedInstallImageSize: String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: installImageSize), countStyle: .file)
     }
+
+    public var recommendedVolumeLabel: String? {
+        let candidates = [summaryTitle, fileName]
+            + editions.map(\.name)
+            + editions.compactMap(\.displayName)
+        let joined = candidates.joined(separator: " ").lowercased()
+
+        if joined.contains("windows 11") || joined.contains("win11") {
+            return "WINDOWS11"
+        }
+        if joined.contains("windows 10") || joined.contains("win10") {
+            return "WINDOWS10"
+        }
+        return nil
+    }
 }

@@ -139,6 +139,19 @@ APPLESCRIPT
     echo "==> Compressing final DMG ($DMG_NAME)..."
     hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
 
+    if [[ -n "${CODESIGN_IDENTITY:-}" && "${CODESIGN_IDENTITY}" != "-" ]]; then
+        echo "==> Signing DMG ($DMG_NAME) with $CODESIGN_IDENTITY..."
+        codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG_PATH"
+    fi
+
+    if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+        echo "==> Submitting DMG ($DMG_NAME) for notarization (profile: $NOTARY_PROFILE)..."
+        xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+        echo "==> Stapling notarization ticket to DMG ($DMG_NAME)..."
+        xcrun stapler staple "$DMG_PATH"
+        xcrun stapler validate "$DMG_PATH"
+    fi
+
     cleanup_arch
     trap - RETURN
 }

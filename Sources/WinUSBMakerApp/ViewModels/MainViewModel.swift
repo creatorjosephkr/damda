@@ -61,6 +61,11 @@ final class MainViewModel {
     var showAdvancedSettingsSheet = false
     var showSponsorSheet = false
     var showPrivacyPolicySheet = false
+    private let isoDownloadWindowController = ISODownloadWindowController()
+
+    func openISODownloadWindow() {
+        isoDownloadWindowController.show(viewModel: self)
+    }
 
     // ISO state
     var selectedISO: WindowsISOInfo?
@@ -344,6 +349,9 @@ final class MainViewModel {
             do {
                 let info = try await ISOInspector.inspectISO(at: url, wimlibURL: currentWimlib)
                 self.selectedISO = info
+                if let recommended = info.recommendedVolumeLabel {
+                    self.options.volumeLabel = recommended
+                }
                 self.isoError = nil
             } catch {
                 self.selectedISO = nil

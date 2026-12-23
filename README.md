@@ -1,4 +1,4 @@
-# 담다 (damda) v1.0.0
+# 담다 (damda) v1.1.0
 
 macOS에서 Windows 10/11 공식 ISO 파일로 **UEFI 부팅 가능한 Windows 설치 USB 드라이브**를 만들고, USB 메모리의 **파티션 관리·삭제·포맷·분할**까지 한 번에 수행할 수 있는 네이티브 Swift/SwiftUI 유틸리티입니다.
 

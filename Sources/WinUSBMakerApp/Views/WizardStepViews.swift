@@ -6,10 +6,7 @@ import WinUSBCore
 
 struct Step1ISOScreen: View {
     @Bindable var viewModel: MainViewModel
-    @Environment(\.openURL) private var openURL
     @State private var isDropTargeted = false
-
-    private let windows11DownloadURL = URL(string: "https://www.microsoft.com/ko-kr/software-download/windows11")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -142,9 +139,9 @@ struct Step1ISOScreen: View {
                     .disabled(viewModel.isBusy)
 
                     Button {
-                        openURL(windows11DownloadURL)
+                        viewModel.openISODownloadWindow()
                     } label: {
-                        Label("ISO 파일 다운로드하기", systemImage: "arrow.up.right.square")
+                        Label("ISO 파일 다운로드하기", systemImage: "arrow.down.circle")
                     }
                     .font(AppFont.captionMedium)
                 }
@@ -174,9 +171,9 @@ struct Step1ISOScreen: View {
                     .controlSize(.large)
 
                     Button {
-                        openURL(windows11DownloadURL)
+                        viewModel.openISODownloadWindow()
                     } label: {
-                        Label("ISO 파일 다운로드하기", systemImage: "arrow.up.right.square")
+                        Label("ISO 파일 다운로드하기", systemImage: "arrow.down.circle")
                     }
                     .font(AppFont.bodyStrong)
                     .buttonStyle(.bordered)
