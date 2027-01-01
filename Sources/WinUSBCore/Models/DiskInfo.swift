@@ -65,6 +65,7 @@ public struct DiskInfo: Identifiable, Hashable, Sendable {
     public let mountPoints: [String]
     public let partitions: [PartitionInfo]
     public let partitionMapType: String?
+    public let usbLocationID: String?
 
     public init(
         bsdName: String,
@@ -81,7 +82,8 @@ public struct DiskInfo: Identifiable, Hashable, Sendable {
         mountedVolumeNames: [String] = [],
         mountPoints: [String] = [],
         partitions: [PartitionInfo] = [],
-        partitionMapType: String? = nil
+        partitionMapType: String? = nil,
+        usbLocationID: String? = nil
     ) {
         self.id = bsdName
         self.bsdName = bsdName
@@ -104,6 +106,7 @@ public struct DiskInfo: Identifiable, Hashable, Sendable {
         self.mountPoints = mountPoints
         self.partitions = partitions
         self.partitionMapType = partitionMapType
+        self.usbLocationID = usbLocationID
     }
 
     public var formattedSize: String {
@@ -312,7 +315,8 @@ public struct DiskUtilInfoPlist: Decodable, Sendable {
         partitions: [DiskUtilListPlist.PartitionEntry] = [],
         partitionMapType: String? = nil,
         extraMountPoints: [String] = [],
-        extraVolumeNames: [String] = []
+        extraVolumeNames: [String] = [],
+        usbLocationID: String? = nil
     ) -> DiskInfo {
         var volumeNames: [String] = []
         var mountPoints: [String] = []
@@ -369,7 +373,8 @@ public struct DiskUtilInfoPlist: Decodable, Sendable {
             mountedVolumeNames: volumeNames,
             mountPoints: mountPoints,
             partitions: mappedPartitions,
-            partitionMapType: partitionMapType
+            partitionMapType: partitionMapType,
+            usbLocationID: usbLocationID
         )
     }
 }

@@ -53,25 +53,40 @@ public enum DiskManager {
 
         // Only inspect physical entries (entries that are not synthesized APFS containers without Partitions,
         // and we'll verify `VirtualOrPhysical == Physical` & `WholeDisk == true` via `diskutil info`).
-        var disks: [DiskInfo] = []
-        for entry in listPlist.allDisksAndPartitions where entry.apfsPhysicalStores == nil {
-            let bsd = entry.deviceIdentifier
-            let infoResult = try await CommandRunner.run(
-                executableURL: diskutilURL,
-                arguments: ["info", "-plist", "/dev/\(bsd)"]
-            )
-            guard infoResult.exitCode == 0,
-                  let infoPlist = try? decoder.decode(DiskUtilInfoPlist.self, from: infoResult.stdout) else {
-                continue
+        // Run `diskutil info` concurrently so one busy USB does not stall detection of newly plugged disks.
+        let physicalEntries = listPlist.allDisksAndPartitions.filter { $0.apfsPhysicalStores == nil }
+        let disks: [DiskInfo] = await withTaskGroup(of: DiskInfo?.self) { group in
+            for entry in physicalEntries {
+                let bsd = entry.deviceIdentifier
+                let partitions = entry.partitions ?? []
+                let content = entry.content
+                let extraMounts = apfsMountsByWholeDisk[bsd] ?? []
+                let extraNames = apfsVolumeNamesByWholeDisk[bsd] ?? []
+                group.addTask {
+                    guard let infoResult = try? await CommandRunner.run(
+                        executableURL: diskutilURL,
+                        arguments: ["info", "-plist", "/dev/\(bsd)"]
+                    ),
+                    infoResult.exitCode == 0,
+                    let infoPlist = try? decoder.decode(DiskUtilInfoPlist.self, from: infoResult.stdout) else {
+                        return nil
+                    }
+                    return infoPlist.toDiskInfo(
+                        partitions: partitions,
+                        partitionMapType: content,
+                        extraMountPoints: extraMounts,
+                        extraVolumeNames: extraNames,
+                        usbLocationID: USBPortLocator.locationID(forBSDName: bsd)
+                    )
+                }
             }
-
-            let diskInfo = infoPlist.toDiskInfo(
-                partitions: entry.partitions ?? [],
-                partitionMapType: entry.content,
-                extraMountPoints: apfsMountsByWholeDisk[bsd] ?? [],
-                extraVolumeNames: apfsVolumeNamesByWholeDisk[bsd] ?? []
-            )
-            disks.append(diskInfo)
+            var collected: [DiskInfo] = []
+            for await disk in group {
+                if let disk {
+                    collected.append(disk)
+                }
+            }
+            return collected.sorted { $0.bsdName < $1.bsdName }
         }
 
         return DiskInfo.filterSelectable(
@@ -169,6 +184,8 @@ public enum DiskManager {
     }
 
     /// Formats the target whole disk as FAT32 (`MS-DOS`) with GPT or MBR and returns the mounted partition URL.
+    /// For GPT disks, removes any empty macOS-generated `EFI` System Partition (209 MB) so Windows Setup
+    /// does not accidentally install its boot manager onto the USB drive instead of the target internal SSD.
     public static func formatDiskFAT32(
         bsdName: String,
         label: String,
@@ -178,15 +195,17 @@ public enum DiskManager {
             throw WinUSBError.diskFormatFailed(validationError)
         }
 
+        let eraseArgs: [String]
+        switch scheme {
+        case .gpt:
+            eraseArgs = ["partitionDisk", "/dev/\(bsdName)", "1", "GPT", "MS-DOS FAT32", label, "R"]
+        case .mbr:
+            eraseArgs = ["eraseDisk", "MS-DOS", label, "MBR", "/dev/\(bsdName)"]
+        }
+
         let eraseResult = try await CommandRunner.run(
             executableURL: diskutilURL,
-            arguments: [
-                "eraseDisk",
-                "MS-DOS",
-                label,
-                scheme.diskutilArgument,
-                "/dev/\(bsdName)"
-            ]
+            arguments: eraseArgs
         )
 
         guard eraseResult.exitCode == 0 else {
@@ -195,7 +214,27 @@ public enum DiskManager {
         }
 
         let decoder = PropertyListDecoder()
-        for _ in 0..<20 {
+
+        if scheme == .gpt {
+            // If macOS still inserted a 209 MB EFI System Partition, remove it so the USB only has the FAT32 partition.
+            if let listResult = try? await CommandRunner.run(
+                executableURL: diskutilURL,
+                arguments: ["list", "-plist", "/dev/\(bsdName)"]
+            ),
+            listResult.exitCode == 0,
+            let plist = try? decoder.decode(DiskUtilListPlist.self, from: listResult.stdout) {
+                for entry in plist.allDisksAndPartitions {
+                    for part in entry.partitions ?? [] where part.content?.uppercased() == "EFI" {
+                        _ = try? await CommandRunner.run(
+                            executableURL: diskutilURL,
+                            arguments: ["eraseVolume", "free", "free", "/dev/\(part.deviceIdentifier)"]
+                        )
+                    }
+                }
+            }
+        }
+
+        for attempt in 0..<20 {
             try Task.checkCancellation()
             let listResult = try await CommandRunner.run(
                 executableURL: diskutilURL,
@@ -208,6 +247,14 @@ public enum DiskManager {
                         if let mp = part.mountPoint, !mp.isEmpty {
                             return URL(fileURLWithPath: mp, isDirectory: true)
                         }
+                    }
+                    // If the data partition was unmounted by removing the EFI partition, remount it.
+                    if attempt == 2,
+                       let dataPart = (entry.partitions ?? []).first(where: { $0.content?.uppercased() != "EFI" }) {
+                        _ = try? await CommandRunner.run(
+                            executableURL: diskutilURL,
+                            arguments: ["mount", "/dev/\(dataPart.deviceIdentifier)"]
+                        )
                     }
                 }
             }

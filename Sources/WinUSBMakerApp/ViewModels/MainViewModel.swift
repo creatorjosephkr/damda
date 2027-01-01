@@ -72,9 +72,38 @@ final class MainViewModel {
     var isInspectingISO = false
     var isoError: String?
 
+    struct DiskCreationJob: Identifiable, Equatable {
+        let disk: DiskInfo
+        var progress: CreationProgress
+        var isFinished: Bool = false
+        var isEjecting: Bool = false
+        var isEjected: Bool = false
+        var isInsufficientCapacity: Bool = false
+        var errorMessage: String?
+        var statusMessage: String?
+
+        var id: String { disk.bsdName }
+        var isCompleted: Bool { isFinished && errorMessage == nil && !isInsufficientCapacity }
+        var hasError: Bool { errorMessage != nil && !isInsufficientCapacity }
+        var canEject: Bool { isCompleted || isInsufficientCapacity }
+        var isRunning: Bool { !isFinished }
+    }
+
     // Disk state
     var availableDisks: [DiskInfo] = []
-    var selectedDiskID: String?
+    var selectedDiskIDs: Set<String> = []
+    var selectedDiskID: String? {
+        get {
+            availableDisks.first { selectedDiskIDs.contains($0.bsdName) }?.bsdName
+        }
+        set {
+            if let newValue {
+                selectedDiskIDs = [newValue]
+            } else {
+                selectedDiskIDs.removeAll()
+            }
+        }
+    }
     var includeNonRemovableExternal = false {
         didSet {
             if oldValue != includeNonRemovableExternal {
@@ -83,7 +112,34 @@ final class MainViewModel {
         }
     }
     var isLoadingDisks = false
+    var ejectingDiskIDs: Set<String> = []
     var diskError: String?
+    var hotPlugNotice: String?
+    var portLabels: [String: String] = (UserDefaults.standard.dictionary(forKey: "damda.usbPortLabels") as? [String: String]) ?? [:]
+
+    func portLabel(for disk: DiskInfo) -> String? {
+        guard let locationID = disk.usbLocationID else { return nil }
+        let value = portLabels[locationID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? nil : value
+    }
+
+    func setPortLabel(_ rawLabel: String, for disk: DiskInfo) {
+        guard let locationID = disk.usbLocationID else { return }
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            portLabels.removeValue(forKey: locationID)
+        } else {
+            portLabels[locationID] = String(trimmed.prefix(16))
+        }
+        UserDefaults.standard.set(portLabels, forKey: "damda.usbPortLabels")
+    }
+
+    func diskTitleWithPortLabel(_ disk: DiskInfo) -> String {
+        if let label = portLabel(for: disk) {
+            return "[\(label)] \(disk.displayName)"
+        }
+        return disk.displayName
+    }
 
     // Windows USB Creation options & state
     var options = CreationOptions()
@@ -92,13 +148,31 @@ final class MainViewModel {
     var hasCheckedWimlib = false
 
     var isCreating = false
+    var autoStartNewUSBs = true
     var progress: CreationProgress?
+    var diskJobs: [DiskCreationJob] = []
     var lastCreatedDiskBSDName: String?
     var didEjectCompletedDisk = false
     var isEjectingCompletedDisk = false
     var lastError: String?
     var statusMessage: String?
     var showEraseConfirmation = false
+
+    private var activeCreationSession: USBCreationSession?
+    private var diskTasks: [String: Task<Void, Never>] = [:]
+    private var sessionHandledDiskIDs: Set<String> = []
+    private var isPreparingSession = false
+    private var needsAnotherDiskRefresh = false
+    var pendingNewDiskQueue: [DiskInfo] = []
+    var currentPendingNewDisk: DiskInfo? { pendingNewDiskQueue.first }
+    var showNewDiskConfirmation: Bool {
+        get { !pendingNewDiskQueue.isEmpty }
+        set {
+            if !newValue, !pendingNewDiskQueue.isEmpty {
+                skipPendingNewDisk()
+            }
+        }
+    }
 
     // USB Partition & Format management state
     var isManagingDisk = false
@@ -147,9 +221,65 @@ final class MainViewModel {
         isCreating || isManagingDisk
     }
 
+    var selectedDisks: [DiskInfo] {
+        availableDisks.filter { selectedDiskIDs.contains($0.bsdName) }
+    }
+
     var selectedDisk: DiskInfo? {
-        guard let selectedDiskID else { return nil }
-        return availableDisks.first { $0.bsdName == selectedDiskID }
+        selectedDisks.first
+    }
+
+    var isMultiDiskMode: Bool {
+        diskJobs.count > 1
+    }
+
+    var completedJobCount: Int {
+        diskJobs.filter { $0.isCompleted }.count
+    }
+
+    var finishedJobCount: Int {
+        diskJobs.filter { $0.isFinished }.count
+    }
+
+    var hasAnyCompletedDisk: Bool {
+        diskJobs.contains { $0.isCompleted }
+    }
+
+    var allCompletedDisksEjected: Bool {
+        let completed = diskJobs.filter { $0.isCompleted }
+        return !completed.isEmpty && completed.allSatisfy { $0.isEjected }
+    }
+
+    var overallProgressFraction: Double {
+        let buildable = diskJobs.filter { !$0.isInsufficientCapacity }
+        guard !buildable.isEmpty else { return progress?.overallFraction ?? 0 }
+        let sum = buildable.reduce(0.0) { $0 + $1.progress.overallFraction }
+        return sum / Double(buildable.count)
+    }
+
+    func toggleDiskSelection(_ bsdName: String) {
+        guard !isBusy else { return }
+        if selectedDiskIDs.contains(bsdName) {
+            selectedDiskIDs.remove(bsdName)
+        } else {
+            selectedDiskIDs.insert(bsdName)
+        }
+    }
+
+    func selectAllDisks() {
+        guard !isBusy else { return }
+        selectedDiskIDs = Set(availableDisks.map(\.bsdName))
+    }
+
+    func clearDiskSelection() {
+        guard !isBusy else { return }
+        selectedDiskIDs.removeAll()
+    }
+
+    func isCapacitySufficient(for disk: DiskInfo) -> Bool {
+        guard let iso = selectedISO else { return true }
+        let margin: UInt64 = 128 * 1024 * 1024
+        return disk.totalSize >= iso.totalContentSize + margin
     }
 
     var labelValidationError: String? {
@@ -173,9 +303,8 @@ final class MainViewModel {
     }
 
     var isDiskCapacitySufficient: Bool {
-        guard let disk = selectedDisk, let iso = selectedISO else { return true }
-        let margin: UInt64 = 128 * 1024 * 1024
-        return disk.totalSize >= iso.totalContentSize + margin
+        guard !selectedDisks.isEmpty else { return true }
+        return selectedDisks.allSatisfy { isCapacitySufficient(for: $0) }
     }
 
     var missingWimlibBlocksCreation: Bool {
@@ -187,7 +316,7 @@ final class MainViewModel {
     }
 
     var canAdvanceFromStep2: Bool {
-        selectedDisk != nil && isDiskCapacitySufficient
+        !selectedDisks.isEmpty && isDiskCapacitySufficient
     }
 
     var canAdvanceFromCurrentStep: Bool {
@@ -208,7 +337,7 @@ final class MainViewModel {
 
     var canStartCreation: Bool {
         selectedISO != nil
-            && selectedDisk != nil
+            && !selectedDisks.isEmpty
             && !isInspectingISO
             && !isBusy
             && labelValidationError == nil
@@ -217,7 +346,10 @@ final class MainViewModel {
     }
 
     var isCompleted: Bool {
-        progress?.stage == .completed && !isCreating && lastError == nil
+        if !diskJobs.isEmpty {
+            return !isCreating && diskJobs.contains { $0.isCompleted }
+        }
+        return progress?.stage == .completed && !isCreating && lastError == nil
     }
 
     func goToNextStep() {
@@ -260,8 +392,10 @@ final class MainViewModel {
     func returnToReviewStep() {
         guard !isCreating else { return }
         progress = nil
+        diskJobs = []
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         didEjectCompletedDisk = false
         isEjectingCompletedDisk = false
         currentStep = .reviewAndStart
@@ -270,8 +404,10 @@ final class MainViewModel {
     func resetWizardToStart() {
         guard !isCreating else { return }
         progress = nil
+        diskJobs = []
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         lastCreatedDiskBSDName = nil
         didEjectCompletedDisk = false
         isEjectingCompletedDisk = false
@@ -283,11 +419,14 @@ final class MainViewModel {
         hasStarted = true
 
         checkWimlib()
-        Task { await refreshDisks() }
+        Task {
+            await cleanupStaleISOMounts()
+            await refreshDisks()
+        }
 
         let watcher = DiskWatcher { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, !self.isBusy else { return }
+                guard let self, !self.isManagingDisk else { return }
                 await self.refreshDisks()
             }
         }
@@ -339,6 +478,7 @@ final class MainViewModel {
         selectedISO = nil
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         if isCompleted {
             progress = nil
         }
@@ -362,19 +502,45 @@ final class MainViewModel {
     }
 
     func refreshDisks() async {
+        if isLoadingDisks {
+            needsAnotherDiskRefresh = true
+            return
+        }
         isLoadingDisks = true
         diskError = nil
-        defer { isLoadingDisks = false }
+        defer {
+            isLoadingDisks = false
+            if needsAnotherDiskRefresh {
+                needsAnotherDiskRefresh = false
+                Task { await refreshDisks() }
+            }
+        }
 
         do {
             let disks = try await DiskManager.listExternalDisks(
                 includeNonRemovableExternal: includeNonRemovableExternal
             )
             availableDisks = disks
-            if let currentID = selectedDiskID, disks.contains(where: { $0.bsdName == currentID }) {
-                // Keep existing selection
+            let validIDs = Set(disks.map(\.bsdName))
+            let keptIDs = selectedDiskIDs.intersection(validIDs)
+            if !keptIDs.isEmpty {
+                selectedDiskIDs = keptIDs
+            } else if let first = disks.first {
+                selectedDiskIDs = [first.bsdName]
             } else {
-                selectedDiskID = disks.first?.bsdName
+                selectedDiskIDs = []
+            }
+
+            if isCreating {
+                // Allow re-detecting a port once the previously handled USB is physically unplugged.
+                let runningIDs = Set(diskTasks.keys)
+                let stillPresentOrRunning = validIDs.union(runningIDs)
+                sessionHandledDiskIDs = sessionHandledDiskIDs.intersection(stillPresentOrRunning)
+                pendingNewDiskQueue.removeAll { !validIDs.contains($0.bsdName) }
+
+                if autoStartNewUSBs, activeCreationSession != nil {
+                    enqueueNewlyConnectedUSBs(from: disks)
+                }
             }
         } catch {
             diskError = error.localizedDescription
@@ -387,20 +553,27 @@ final class MainViewModel {
         guard canStartCreation else { return }
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         showEraseConfirmation = true
     }
 
     func confirmAndStartCreation() {
-        guard let iso = selectedISO, let disk = selectedDisk else { return }
+        let targets = selectedDisks
+        guard let iso = selectedISO, !targets.isEmpty else { return }
         showEraseConfirmation = false
         currentStep = .creating
         isCreating = true
+        isPreparingSession = true
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         lastCreatedDiskBSDName = nil
         didEjectCompletedDisk = false
         isEjectingCompletedDisk = false
-        progress = CreationProgress(
+        sessionHandledDiskIDs = Set(targets.map(\.bsdName))
+        diskTasks.removeAll()
+
+        let initialProgress = CreationProgress(
             stage: .preparing,
             overallFraction: 0.0,
             stageFraction: 0.0,
@@ -408,45 +581,372 @@ final class MainViewModel {
             totalBytes: iso.totalContentSize,
             detailMessage: "작업을 초기화하는 중..."
         )
+        progress = initialProgress
+        diskJobs = targets.map { DiskCreationJob(disk: $0, progress: initialProgress) }
 
         let capturedOptions = options
         let capturedWimlib = wimlibURL
         let allowNonRemovable = includeNonRemovableExternal
+        let shouldPreSplit = iso.needsWIMSplit && (targets.count > 1 || autoStartNewUSBs)
 
         creationTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await USBCreationEngine.createBootableUSB(
+                let session = try await USBCreationSession.prepare(
                     isoInfo: iso,
-                    targetDisk: disk,
                     options: capturedOptions,
                     wimlibURL: capturedWimlib,
-                    allowNonRemovableExternal: allowNonRemovable
-                ) { [weak self] snapshot in
+                    allowNonRemovableExternal: allowNonRemovable,
+                    prepareSharedSplit: shouldPreSplit
+                ) { [weak self] fraction, message in
                     Task { @MainActor [weak self] in
-                        self?.progress = snapshot
+                        guard let self else { return }
+                        for idx in self.diskJobs.indices where !self.diskJobs[idx].isFinished {
+                            self.diskJobs[idx].progress = CreationProgress(
+                                stage: fraction >= 0.04 ? .splittingWIM : .mountingISO,
+                                overallFraction: fraction,
+                                stageFraction: fraction,
+                                bytesWritten: 0,
+                                totalBytes: iso.totalContentSize,
+                                detailMessage: message
+                            )
+                        }
+                        self.progress = self.diskJobs.first?.progress
                     }
                 }
-                self.lastCreatedDiskBSDName = disk.bsdName
-            } catch is CancellationError {
-                self.lastError = WinUSBError.cancelled.localizedDescription
-            } catch let error as WinUSBError {
-                self.lastError = error.localizedDescription
-            } catch {
-                self.lastError = error.localizedDescription
-            }
 
-            self.isCreating = false
-            self.creationTask = nil
-            await self.refreshDisks()
+                self.activeCreationSession = session
+                self.isPreparingSession = false
+
+                for disk in targets {
+                    self.launchDiskJob(disk: disk, session: session)
+                }
+
+                // Also pick up any new removable USB that was plugged in during session preparation.
+                if self.autoStartNewUSBs {
+                    await self.refreshDisks()
+                }
+            } catch is CancellationError {
+                self.isPreparingSession = false
+                self.lastError = WinUSBError.cancelled.localizedDescription
+                for idx in self.diskJobs.indices where !self.diskJobs[idx].isFinished {
+                    self.diskJobs[idx].isFinished = true
+                    self.diskJobs[idx].errorMessage = WinUSBError.cancelled.localizedDescription
+                }
+                self.isCreating = false
+                self.creationTask = nil
+                await self.refreshDisks()
+            } catch let error as WinUSBError {
+                self.isPreparingSession = false
+                self.lastError = error.localizedDescription
+                for idx in self.diskJobs.indices where !self.diskJobs[idx].isFinished {
+                    self.diskJobs[idx].isFinished = true
+                    self.diskJobs[idx].errorMessage = error.localizedDescription
+                }
+                self.isCreating = false
+                self.creationTask = nil
+                await self.refreshDisks()
+            } catch {
+                self.isPreparingSession = false
+                self.lastError = error.localizedDescription
+                for idx in self.diskJobs.indices where !self.diskJobs[idx].isFinished {
+                    self.diskJobs[idx].isFinished = true
+                    self.diskJobs[idx].errorMessage = error.localizedDescription
+                }
+                self.isCreating = false
+                self.creationTask = nil
+                await self.refreshDisks()
+            }
         }
     }
 
+    private func enqueueNewlyConnectedUSBs(from disks: [DiskInfo]) {
+        guard activeCreationSession != nil, isCreating, autoStartNewUSBs else { return }
+        let queuedIDs = Set(pendingNewDiskQueue.map(\.bsdName))
+        let runningIDs = Set(diskTasks.keys)
+
+        for disk in disks {
+            guard !disk.isExternalSSDLike else { continue }
+            guard !sessionHandledDiskIDs.contains(disk.bsdName) else { continue }
+            guard !runningIDs.contains(disk.bsdName) else { continue }
+            guard !queuedIDs.contains(disk.bsdName) else { continue }
+
+            if !isCapacitySufficient(for: disk) {
+                sessionHandledDiskIDs.insert(disk.bsdName)
+                let isoSizeText = selectedISO?.formattedContentSize ?? "-"
+                let totalBytes = max(selectedISO?.totalContentSize ?? 1, 1)
+                let job = DiskCreationJob(
+                    disk: disk,
+                    progress: CreationProgress(
+                        stage: .preparing,
+                        overallFraction: 0.0,
+                        stageFraction: 0.0,
+                        bytesWritten: 0,
+                        totalBytes: totalBytes,
+                        detailMessage: "용량이 작아 제작할 수 없습니다 (USB \(disk.formattedSize) < 필요 \(isoSizeText)). 안전하게 추출하세요."
+                    ),
+                    isFinished: true,
+                    isInsufficientCapacity: true,
+                    statusMessage: "용량이 작아 제작할 수 없습니다 (USB \(disk.formattedSize) < 필요 \(isoSizeText))."
+                )
+                if let existingIdx = diskJobs.firstIndex(where: { $0.disk.bsdName == disk.bsdName }) {
+                    diskJobs[existingIdx] = job
+                } else {
+                    diskJobs.append(job)
+                }
+                hotPlugNotice = nil
+                continue
+            }
+
+            // Hold this disk in the confirmation queue so the user always decides before erasing.
+            pendingNewDiskQueue.append(disk)
+        }
+    }
+
+    func confirmPendingNewDisk() {
+        guard !pendingNewDiskQueue.isEmpty else { return }
+        let disk = pendingNewDiskQueue.removeFirst()
+        guard let session = activeCreationSession, isCreating else { return }
+
+        sessionHandledDiskIDs.insert(disk.bsdName)
+        let totalBytes = max(selectedISO?.totalContentSize ?? 1, 1)
+        let job = DiskCreationJob(
+            disk: disk,
+            progress: CreationProgress(
+                stage: .preparing,
+                overallFraction: 0.0,
+                stageFraction: 0.0,
+                bytesWritten: 0,
+                totalBytes: totalBytes,
+                detailMessage: "제작을 시작하는 중..."
+            )
+        )
+        if let existingIdx = diskJobs.firstIndex(where: { $0.disk.bsdName == disk.bsdName }) {
+            diskJobs[existingIdx] = job
+        } else {
+            diskJobs.append(job)
+        }
+        launchDiskJob(disk: disk, session: session)
+    }
+
+    func skipPendingNewDisk() {
+        guard !pendingNewDiskQueue.isEmpty else { return }
+        let disk = pendingNewDiskQueue.removeFirst()
+        sessionHandledDiskIDs.insert(disk.bsdName)
+    }
+
+    private func launchDiskJob(disk: DiskInfo, session: USBCreationSession) {
+        let bsdName = disk.bsdName
+        let handleProgress: @Sendable (CreationProgress) -> Void = { [weak self] snapshot in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let idx = self.diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }) {
+                    self.diskJobs[idx].progress = snapshot
+                }
+                if self.diskJobs.count == 1 {
+                    self.progress = snapshot
+                } else {
+                    self.progress = CreationProgress(
+                        stage: snapshot.stage,
+                        overallFraction: self.overallProgressFraction,
+                        stageFraction: snapshot.stageFraction,
+                        bytesWritten: snapshot.bytesWritten,
+                        totalBytes: snapshot.totalBytes,
+                        detailMessage: "완료 \(self.completedJobCount) / \(self.diskJobs.count)"
+                    )
+                }
+            }
+        }
+        let handleFinish: @Sendable (Error?) -> Void = { [weak self] capturedError in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let capturedError {
+                    let message: String
+                    if capturedError is CancellationError {
+                        message = WinUSBError.cancelled.localizedDescription
+                    } else if let winErr = capturedError as? WinUSBError {
+                        message = winErr.localizedDescription
+                    } else {
+                        message = capturedError.localizedDescription
+                    }
+                    if let idx = self.diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }) {
+                        self.diskJobs[idx].isFinished = true
+                        self.diskJobs[idx].errorMessage = message
+                    }
+                    if self.diskJobs.count == 1 {
+                        self.lastError = message
+                    }
+                } else {
+                    if let idx = self.diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }) {
+                        self.diskJobs[idx].isFinished = true
+                        self.diskJobs[idx].statusMessage = "완료되었습니다. 안전 추출할 수 있습니다."
+                    }
+                    self.lastCreatedDiskBSDName = bsdName
+                }
+
+                self.diskTasks.removeValue(forKey: bsdName)
+                await self.finishSessionIfIdle()
+            }
+        }
+
+        let task = Task.detached(priority: .userInitiated) {
+            do {
+                try await session.writeDisk(disk, onProgress: handleProgress)
+                handleFinish(nil)
+            } catch {
+                handleFinish(error)
+            }
+        }
+        diskTasks[bsdName] = task
+    }
+
+    private func finishSessionIfIdle() async {
+        guard diskTasks.isEmpty, !isPreparingSession else { return }
+        pendingNewDiskQueue.removeAll()
+        if let session = activeCreationSession {
+            activeCreationSession = nil
+            await session.close()
+        }
+        isCreating = false
+        creationTask = nil
+        await refreshDisks()
+    }
+
+    var pendingCancelJob: DiskCreationJob?
+    var showCancelJobConfirmation: Bool {
+        get { pendingCancelJob != nil }
+        set {
+            if !newValue {
+                pendingCancelJob = nil
+            }
+        }
+    }
+
+    func requestCancelDiskJob(_ job: DiskCreationJob) {
+        pendingCancelJob = job
+    }
+
+    func confirmCancelDiskJob() {
+        guard let job = pendingCancelJob else { return }
+        pendingCancelJob = nil
+        cancelDiskJob(bsdName: job.disk.bsdName)
+    }
+
+    func cancelDiskJob(bsdName: String) {
+        diskTasks[bsdName]?.cancel()
+    }
+
     func cancelCreation() {
+        pendingNewDiskQueue.removeAll()
         creationTask?.cancel()
+        for task in diskTasks.values {
+            task.cancel()
+        }
+    }
+
+    func cleanupForTermination() async {
+        cancelCreation()
+        if let session = activeCreationSession {
+            activeCreationSession = nil
+            await session.close()
+        }
+        await cleanupStaleISOMounts()
+        isCreating = false
+        creationTask = nil
+    }
+
+    /// Force-detaches any leftover ISO mounts created by previous sessions under `winusb-iso-*`
+    /// and removes orphaned temporary `winusb-iso-*` / `damda-swm-*` directories.
+    func cleanupStaleISOMounts() async {
+        let infoResult = try? await CommandRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/hdiutil"),
+            arguments: ["info"]
+        )
+        if let infoText = infoResult?.stdoutString {
+            var currentDisk: String?
+            for rawLine in infoText.split(whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                if line.hasPrefix("=====") {
+                    currentDisk = nil
+                    continue
+                }
+                if line.hasPrefix("/dev/disk") && line.contains("/winusb-iso-") {
+                    if let disk = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).first {
+                        currentDisk = String(disk)
+                    }
+                    if let diskToDetach = currentDisk {
+                        _ = try? await CommandRunner.run(
+                            executableURL: URL(fileURLWithPath: "/usr/bin/hdiutil"),
+                            arguments: ["detach", diskToDetach, "-force"]
+                        )
+                        currentDisk = nil
+                    }
+                }
+            }
+        }
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+        if let items = try? fm.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
+            for item in items {
+                let name = item.lastPathComponent
+                if name.hasPrefix("winusb-iso-") || name.hasPrefix("damda-swm-") {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+    }
+
+    func ejectDisk(bsdName: String) {
+        guard let idx = diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }),
+              diskJobs[idx].canEject,
+              !diskJobs[idx].isEjected,
+              !diskJobs[idx].isEjecting else { return }
+
+        diskJobs[idx].isEjecting = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await DiskManager.ejectDisk(bsdName: bsdName)
+                if let currentIdx = self.diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }) {
+                    self.diskJobs[currentIdx].isEjecting = false
+                    self.diskJobs[currentIdx].isEjected = true
+                    self.diskJobs[currentIdx].statusMessage = "안전하게 추출되었습니다. USB를 분리해도 됩니다."
+                }
+                if self.diskJobs.count == 1 {
+                    self.didEjectCompletedDisk = true
+                    self.statusMessage = "\(bsdName) 드라이브가 안전하게 추출되었습니다. 이제 USB를 분리해도 됩니다."
+                }
+                if !self.isCreating {
+                    await self.refreshDisks()
+                }
+            } catch {
+                if let currentIdx = self.diskJobs.firstIndex(where: { $0.disk.bsdName == bsdName }) {
+                    self.diskJobs[currentIdx].isEjecting = false
+                    self.diskJobs[currentIdx].statusMessage = "추출 실패: \(error.localizedDescription)"
+                }
+                if self.diskJobs.count == 1 {
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func ejectAllCompletedDisks() {
+        for job in diskJobs where job.isCompleted && !job.isEjected && !job.isEjecting {
+            ejectDisk(bsdName: job.disk.bsdName)
+        }
     }
 
     func ejectCompletedDisk() {
+        if diskJobs.count > 1 {
+            ejectAllCompletedDisks()
+            return
+        }
+        if let single = diskJobs.first {
+            ejectDisk(bsdName: single.disk.bsdName)
+            return
+        }
         guard !didEjectCompletedDisk,
               !isEjectingCompletedDisk,
               let bsdName = lastCreatedDiskBSDName ?? selectedDisk?.bsdName else { return }
@@ -462,6 +962,23 @@ final class MainViewModel {
                 await self.refreshDisks()
             } catch {
                 self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func ejectDiskFromSelection(_ disk: DiskInfo) {
+        guard !isBusy, !ejectingDiskIDs.contains(disk.bsdName) else { return }
+        diskError = nil
+        ejectingDiskIDs.insert(disk.bsdName)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.ejectingDiskIDs.remove(disk.bsdName) }
+            do {
+                try await DiskManager.ejectDisk(bsdName: disk.bsdName)
+                self.selectedDiskIDs.remove(disk.bsdName)
+                await self.refreshDisks()
+            } catch {
+                self.diskError = "\(disk.displayName) 추출 실패: \(error.localizedDescription)"
             }
         }
     }
@@ -484,8 +1001,10 @@ final class MainViewModel {
 
     func resetCreationState() {
         progress = nil
+        diskJobs = []
         lastError = nil
         statusMessage = nil
+        hotPlugNotice = nil
         lastCreatedDiskBSDName = nil
         didEjectCompletedDisk = false
         isEjectingCompletedDisk = false

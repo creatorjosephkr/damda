@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var headerHeight: CGFloat = 0
     @State private var bodyContentHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
+    @State private var showCancelAllConfirmation = false
 
     private var desiredContentHeight: CGFloat {
         guard headerHeight > 0, bodyContentHeight > 0, footerHeight > 0 else { return 0 }
@@ -68,7 +69,7 @@ struct ContentView: View {
                 .measureHeight { footerHeight = $0 }
         }
         .font(AppFont.body)
-        .frame(minWidth: 580, idealWidth: 640, minHeight: 360)
+        .frame(minWidth: 680, idealWidth: 760, minHeight: 380)
         .background(AppTheme.canvasBackground)
         .background(WindowHeightSync(desiredContentHeight: desiredContentHeight))
         .sheet(isPresented: $viewModel.showDiskManageSheet) {
@@ -103,6 +104,16 @@ struct ContentView: View {
                         .padding(4)
                 }
                 .help("개발자 후원하기")
+
+                Button {
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Label("종료", systemImage: "power")
+                        .font(AppFont.captionMedium)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .padding(.horizontal, 4)
+                }
+                .help("앱 종료 (⌘Q)")
             }
         }
         .alert("USB 드라이브의 모든 데이터가 삭제됩니다", isPresented: $viewModel.showEraseConfirmation) {
@@ -111,23 +122,87 @@ struct ContentView: View {
                 viewModel.confirmAndStartCreation()
             }
         } message: {
-            if let disk = viewModel.selectedDisk {
-                let volumes = disk.mountedVolumeNames.isEmpty
-                    ? "없음"
-                    : disk.mountedVolumeNames.joined(separator: ", ")
+            if !viewModel.selectedDisks.isEmpty {
                 let bypassSummary = viewModel.options.windows11Bypass.isEnabled
                     ? "\n• Windows 11 우회: \(viewModel.options.windows11Bypass.activeSummaryTags.joined(separator: ", "))"
                     : ""
+                if viewModel.selectedDisks.count == 1, let disk = viewModel.selectedDisk {
+                    let volumes = disk.mountedVolumeNames.isEmpty
+                        ? "없음"
+                        : disk.mountedVolumeNames.joined(separator: ", ")
+                    Text(
+                        """
+                        선택한 드라이브를 FAT32(\(viewModel.options.partitionScheme.diskutilArgument))로 완전히 포맷합니다.
+
+                        • 장치: \(viewModel.diskTitleWithPortLabel(disk)) (\(disk.devicePath))
+                        • 용량: \(disk.formattedSize)
+                        • 볼륨 이름: \(viewModel.options.volumeLabel)
+                        • 현재 볼륨: \(volumes)\(bypassSummary)
+
+                        이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?
+                        """
+                    )
+                } else {
+                    let diskList = viewModel.selectedDisks
+                        .map { "• \(viewModel.diskTitleWithPortLabel($0)) (\($0.devicePath), \($0.formattedSize))" }
+                        .joined(separator: "\n")
+                    Text(
+                        """
+                        선택한 \(viewModel.selectedDisks.count)개 드라이브를 FAT32(\(viewModel.options.partitionScheme.diskutilArgument))로 동시에 포맷합니다.
+
+                        \(diskList)
+                        • 볼륨 이름: \(viewModel.options.volumeLabel)\(bypassSummary)
+
+                        이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?
+                        """
+                    )
+                }
+            }
+        }
+        .alert("진행 중인 작업을 모두 취소할까요?", isPresented: $showCancelAllConfirmation) {
+            Button("계속 진행", role: .cancel) {}
+            Button("전체 취소하기", role: .destructive) {
+                viewModel.cancelCreation()
+            }
+        } message: {
+            Text("진행 중인 모든 USB 제작 작업을 중단하고 임시 ISO 마운트를 정리합니다.")
+        }
+        .alert("이 USB 제작을 취소할까요?", isPresented: $viewModel.showCancelJobConfirmation) {
+            Button("계속 진행", role: .cancel) {
+                viewModel.pendingCancelJob = nil
+            }
+            Button("취소하기", role: .destructive) {
+                viewModel.confirmCancelDiskJob()
+            }
+        } message: {
+            if let job = viewModel.pendingCancelJob {
                 Text(
                     """
-                    선택한 드라이브를 FAT32(\(viewModel.options.partitionScheme.diskutilArgument))로 완전히 포맷합니다.
+                    \(viewModel.diskTitleWithPortLabel(job.disk)) (\(job.disk.bsdName)) 제작 작업을 중단합니다.
+                    다른 진행 중인 USB 작업은 그대로 계속됩니다.
+                    """
+                )
+            }
+        }
+        .alert("새로운 USB 디스크가 감지되었습니다", isPresented: $viewModel.showNewDiskConfirmation) {
+            Button("건너뛰기", role: .cancel) {
+                viewModel.skipPendingNewDisk()
+            }
+            Button("제작 시작", role: .destructive) {
+                viewModel.confirmPendingNewDisk()
+            }
+        } message: {
+            if let disk = viewModel.currentPendingNewDisk {
+                let volumes = disk.mountedVolumeNames.isEmpty
+                    ? "없음"
+                    : disk.mountedVolumeNames.joined(separator: ", ")
+                Text(
+                    """
+                    이 디스크로 Windows 설치 USB 제작을 바로 진행할까요? 기존 데이터는 모두 삭제됩니다.
 
-                    • 장치: \(disk.displayName) (\(disk.devicePath))
+                    • 장치: \(viewModel.diskTitleWithPortLabel(disk)) (\(disk.devicePath))
                     • 용량: \(disk.formattedSize)
-                    • 볼륨 이름: \(viewModel.options.volumeLabel)
-                    • 현재 볼륨: \(volumes)\(bypassSummary)
-
-                    이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?
+                    • 현재 볼륨: \(volumes)
                     """
                 )
             }
@@ -137,7 +212,7 @@ struct ContentView: View {
     // MARK: - Header
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
     }
 
     private var headerView: some View {
@@ -156,7 +231,7 @@ struct ContentView: View {
                         .padding(.vertical, 2)
                         .background(AppTheme.chipBackground, in: Capsule())
                 }
-                Text("Windows 설치 USB 만들기")
+                Text("Windows 설치 USB 만들기 · 다중 USB 동시 제작 지원")
                     .font(AppFont.subtext)
                     .foregroundStyle(AppTheme.secondaryText)
             }
@@ -288,17 +363,24 @@ struct ContentView: View {
         case .creating:
             if viewModel.isCreating {
                 HStack {
-                    Text("작업 중에는 USB를 분리하지 마세요.")
-                        .font(AppFont.subtext)
-                        .foregroundStyle(AppTheme.secondaryText)
+                    Text(
+                        viewModel.hasAnyCompletedDisk
+                            ? "완료된 USB는 위 목록에서 바로 안전 추출할 수 있습니다."
+                            : "작업 중에는 USB를 분리하지 마세요."
+                    )
+                    .font(AppFont.subtext)
+                    .foregroundStyle(AppTheme.secondaryText)
                     Spacer()
                     Button("취소", role: .cancel) {
-                        viewModel.cancelCreation()
+                        showCancelAllConfirmation = true
                     }
                     .font(AppFont.bodyStrong)
                     .controlSize(.large)
                 }
             } else if viewModel.isCompleted {
+                let isMulti = viewModel.isMultiDiskMode
+                let isEjected = isMulti ? viewModel.allCompletedDisksEjected : viewModel.didEjectCompletedDisk
+                let isEjecting = isMulti ? viewModel.diskJobs.contains(where: { $0.isEjecting }) : viewModel.isEjectingCompletedDisk
                 HStack {
                     Button {
                         viewModel.resetWizardToStart()
@@ -313,17 +395,17 @@ struct ContentView: View {
                     Button {
                         viewModel.ejectCompletedDisk()
                     } label: {
-                        if viewModel.didEjectCompletedDisk {
-                            Label("USB 추출 완료", systemImage: "checkmark.circle.fill")
+                        if isEjected {
+                            Label(isMulti ? "모두 추출 완료" : "USB 추출 완료", systemImage: "checkmark.circle.fill")
                         } else {
-                            Label("USB 안전 추출", systemImage: "eject.fill")
+                            Label(isMulti ? "모두 안전 추출" : "USB 안전 추출", systemImage: "eject.fill")
                         }
                     }
                     .font(AppFont.bodyStrong)
                     .buttonStyle(.borderedProminent)
-                    .tint(viewModel.didEjectCompletedDisk ? Color(red: 0.62, green: 0.65, blue: 0.70) : .accentColor)
+                    .tint(isEjected ? Color(red: 0.62, green: 0.65, blue: 0.70) : .accentColor)
                     .controlSize(.large)
-                    .disabled(viewModel.didEjectCompletedDisk || viewModel.isEjectingCompletedDisk)
+                    .disabled(isEjected || isEjecting)
                 }
             } else {
                 HStack {

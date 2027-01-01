@@ -265,7 +265,16 @@ for base in sorted(copied.keys()):
             ])
 PY
 
-SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+    SIGN_IDENTITY="$CODESIGN_IDENTITY"
+else
+    AUTO_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [[ -n "$AUTO_IDENTITY" ]]; then
+        SIGN_IDENTITY="$AUTO_IDENTITY"
+    else
+        SIGN_IDENTITY="-"
+    fi
+fi
 SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
     echo "==> Code signing bundled helpers and app with Developer ID ($SIGN_IDENTITY)..."

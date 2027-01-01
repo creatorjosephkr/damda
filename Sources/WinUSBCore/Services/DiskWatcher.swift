@@ -30,19 +30,19 @@ public final class DiskWatcher: @unchecked Sendable {
         guard let newSession = DASessionCreate(kCFAllocatorDefault) else { return }
 
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let callback: @convention(c) (DADisk, UnsafeMutableRawPointer?) -> Void = { _, ctx in
+        let appearedCallback: @convention(c) (DADisk, UnsafeMutableRawPointer?) -> Void = { _, ctx in
             guard let ctx else { return }
             let watcher = Unmanaged<DiskWatcher>.fromOpaque(ctx).takeUnretainedValue()
-            watcher.scheduleNotification()
+            watcher.scheduleNotification(immediate: true)
         }
         let changedCallback: @convention(c) (DADisk, CFArray, UnsafeMutableRawPointer?) -> Void = { _, _, ctx in
             guard let ctx else { return }
             let watcher = Unmanaged<DiskWatcher>.fromOpaque(ctx).takeUnretainedValue()
-            watcher.scheduleNotification()
+            watcher.scheduleNotification(immediate: false)
         }
 
-        DARegisterDiskAppearedCallback(newSession, nil, callback, context)
-        DARegisterDiskDisappearedCallback(newSession, nil, callback, context)
+        DARegisterDiskAppearedCallback(newSession, nil, appearedCallback, context)
+        DARegisterDiskDisappearedCallback(newSession, nil, appearedCallback, context)
         DARegisterDiskDescriptionChangedCallback(newSession, nil, nil, changedCallback, context)
         DASessionSetDispatchQueue(newSession, queue)
 
@@ -70,26 +70,32 @@ public final class DiskWatcher: @unchecked Sendable {
         }
     }
 
-    private func scheduleNotification() {
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let stillRunning = self.isRunning
-            self.lock.unlock()
-            if stillRunning {
-                self.onChange()
-            }
-        }
-
+    private func scheduleNotification(immediate: Bool) {
         lock.lock()
         guard isRunning else {
             lock.unlock()
             return
         }
+        // For appear/disappear events, avoid starving an already-scheduled refresh.
+        if immediate, debounceWorkItem != nil {
+            lock.unlock()
+            return
+        }
+        let delay: TimeInterval = immediate ? 0.1 : 0.35
         debounceWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillRunning = self.isRunning
+            self.debounceWorkItem = nil
+            self.lock.unlock()
+            if stillRunning {
+                self.onChange()
+            }
+        }
         debounceWorkItem = workItem
         lock.unlock()
 
-        queue.asyncAfter(deadline: .now() + 0.3, execute: workItem)
+        queue.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 }
