@@ -47,6 +47,9 @@ struct WinUSBMakerApp: App {
             }
 
             CommandGroup(after: .appInfo) {
+                Button("업데이트 확인...") {
+                    Task { await viewModel.checkForUpdates(manual: true) }
+                }
                 Divider()
                 Button("개발자 블로그") {
                     if let url = URL(string: "https://blog.naver.com/josephk1010") {

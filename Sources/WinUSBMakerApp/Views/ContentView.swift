@@ -84,6 +84,20 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showPrivacyPolicySheet) {
             PrivacyPolicySheetView()
         }
+        .sheet(isPresented: $viewModel.showUpdateSheet) {
+            if let release = viewModel.availableUpdate {
+                UpdateAvailableSheetView(
+                    release: release,
+                    currentVersion: GitHubUpdateChecker.currentAppVersion(),
+                    onDismiss: { viewModel.showUpdateSheet = false }
+                )
+            }
+        }
+        .alert("업데이트 확인", isPresented: $viewModel.showUpdateCheckAlert) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(viewModel.updateCheckMessage ?? "")
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {

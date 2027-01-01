@@ -61,6 +61,11 @@ final class MainViewModel {
     var showAdvancedSettingsSheet = false
     var showSponsorSheet = false
     var showPrivacyPolicySheet = false
+    var availableUpdate: GitHubReleaseInfo?
+    var showUpdateSheet = false
+    var updateCheckMessage: String?
+    var showUpdateCheckAlert = false
+    private var isCheckingUpdates = false
     private let isoDownloadWindowController = ISODownloadWindowController()
 
     func openISODownloadWindow() {
@@ -423,6 +428,9 @@ final class MainViewModel {
             await cleanupStaleISOMounts()
             await refreshDisks()
         }
+        Task {
+            await checkForUpdates(manual: false)
+        }
 
         let watcher = DiskWatcher { [weak self] in
             Task { @MainActor [weak self] in
@@ -432,6 +440,29 @@ final class MainViewModel {
         }
         watcher.start()
         diskWatcher = watcher
+    }
+
+    func checkForUpdates(manual: Bool) async {
+        guard !isCheckingUpdates else { return }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+
+        do {
+            let latest = try await GitHubUpdateChecker.fetchLatestRelease()
+            let current = GitHubUpdateChecker.currentAppVersion()
+            if GitHubUpdateChecker.isNewerVersion(latest.version, than: current) {
+                availableUpdate = latest
+                showUpdateSheet = true
+            } else if manual {
+                updateCheckMessage = "현재 최신 버전(v\(current))을 사용 중입니다."
+                showUpdateCheckAlert = true
+            }
+        } catch {
+            if manual {
+                updateCheckMessage = "업데이트 확인 중 오류가 발생했습니다.\n잠시 후 다시 시도해 주세요."
+                showUpdateCheckAlert = true
+            }
+        }
     }
 
     func checkWimlib() {
